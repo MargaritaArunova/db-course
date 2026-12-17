@@ -1,0 +1,80 @@
+# Стенд из трёх контейнеров PostgreSQL 16. Пароли и соли берутся из .env (образец: .env.example).
+# Инициализирующие скрипты запускаются один раз при создании тома, подписки центра создаёт сервис center-init.
+x-pg: &pg
+  image: postgres:16
+  restart: unless-stopped
+  command: >
+    postgres -c wal_level=logical -c max_wal_senders=10 -c max_replication_slots=10
+    -c max_slot_wal_keep_size=512MB
+
+services:
+  site_a:
+    <<: *pg
+    ports: ["5451:5432"]
+    volumes:
+      - site_a_data:/var/lib/postgresql/data
+      - ./sql/site_schema.sql:/schema/site_schema.sql:ro
+      - ./sql/seed_site.sql:/schema/seed_site.sql:ro
+      - ./docker/init-site.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    environment:
+      SITE_ID: site_a
+      SITE_SALT: ${SALT_A}
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: llmproxy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d llmproxy"]
+      interval: 5s
+      retries: 20
+
+  site_b:
+    <<: *pg
+    ports: ["5452:5432"]
+    volumes:
+      - site_b_data:/var/lib/postgresql/data
+      - ./sql/site_schema.sql:/schema/site_schema.sql:ro
+      - ./sql/seed_site.sql:/schema/seed_site.sql:ro
+      - ./docker/init-site.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    environment:
+      SITE_ID: site_b
+      SITE_SALT: ${SALT_B}
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: llmproxy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d llmproxy"]
+      interval: 5s
+      retries: 20
+
+  center:
+    <<: *pg
+    ports: ["5453:5432"]
+    volumes:
+      - center_data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: llmproxy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d llmproxy"]
+      interval: 5s
+      retries: 20
+
+  center-init:
+    image: postgres:16
+    depends_on:
+      site_a: {condition: service_healthy}
+      site_b: {condition: service_healthy}
+      center: {condition: service_healthy}
+    environment:
+      PGPASSWORD: ${PG_PASSWORD}
+    volumes:
+      - ./sql/center_schema.sql:/schema/center_schema.sql:ro
+    entrypoint: >
+      psql -h center -U postgres -d llmproxy -v ON_ERROR_STOP=1
+      -v a_conn="host=site_a port=5432 dbname=llmproxy user=postgres password=${PG_PASSWORD}"
+      -v b_conn="host=site_b port=5432 dbname=llmproxy user=postgres password=${PG_PASSWORD}"
+      -f /schema/center_schema.sql
+    restart: "no"
+
+volumes:
+  site_a_data:
+  site_b_data:
+  center_data:
